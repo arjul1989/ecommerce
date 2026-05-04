@@ -1,6 +1,6 @@
 'use client'
 
-import React, { Fragment, useEffect } from 'react'
+import React, { Fragment, useEffect, useState } from 'react'
 import { Elements } from '@stripe/react-stripe-js'
 import { loadStripe } from '@stripe/stripe-js'
 import Link from 'next/link'
@@ -15,6 +15,7 @@ import { useTheme } from '../../../_providers/Theme'
 import cssVariables from '../../../cssVariables'
 import { CheckoutForm } from '../CheckoutForm'
 import { CheckoutItem } from '../CheckoutItem'
+import { PaymentMethodSelector, PaymentMethod } from '../PaymentMethodSelector'
 
 import classes from './index.module.scss'
 
@@ -30,8 +31,10 @@ export const CheckoutPage: React.FC<{
 
   const { user } = useAuth()
   const router = useRouter()
-  const [error, setError] = React.useState<string | null>(null)
-  const [clientSecret, setClientSecret] = React.useState()
+  const [error, setError] = useState<string | null>(null)
+  const [clientSecret, setClientSecret] = useState<string | null>(null)
+  const [mpPreference, setMpPreference] = useState<{ init_point: string } | null>(null)
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<PaymentMethod>('stripe')
   const hasMadePaymentIntent = React.useRef(false)
   const { theme } = useTheme()
 
@@ -47,34 +50,80 @@ export const CheckoutPage: React.FC<{
     if (user && cart && hasMadePaymentIntent.current === false) {
       hasMadePaymentIntent.current = true
 
-      const makeIntent = async () => {
-        try {
-          const paymentReq = await fetch(
-            `${process.env.NEXT_PUBLIC_SERVER_URL}/api/create-payment-intent`,
-            {
-              method: 'POST',
-              credentials: 'include',
-            },
-          )
+      if (selectedPaymentMethod === 'stripe') {
+        const makeStripeIntent = async () => {
+          try {
+            const paymentReq = await fetch(
+              `${process.env.NEXT_PUBLIC_SERVER_URL}/api/create-payment-intent`,
+              {
+                method: 'POST',
+                credentials: 'include',
+              },
+            )
 
-          const res = await paymentReq.json()
+            const res = await paymentReq.json()
 
-          if (res.error) {
-            setError(res.error)
-          } else if (res.client_secret) {
-            setError(null)
-            setClientSecret(res.client_secret)
+            if (res.error) {
+              setError(res.error)
+            } else if (res.client_secret) {
+              setError(null)
+              setClientSecret(res.client_secret)
+              setMpPreference(null)
+            }
+          } catch (e) {
+            setError('Something went wrong.')
           }
-        } catch (e) {
-          setError('Something went wrong.')
         }
+
+        makeStripeIntent()
+      } else {
+        const makeMPPreference = async () => {
+          try {
+            const preferenceReq = await fetch(
+              `${process.env.NEXT_PUBLIC_SERVER_URL}/api/create-mercado-pago-preference`,
+              {
+                method: 'POST',
+                credentials: 'include',
+              },
+            )
+
+            const res = await preferenceReq.json()
+
+            if (res.error) {
+              setError(res.error)
+            } else if (res.init_point) {
+              setError(null)
+              setMpPreference({ init_point: res.init_point })
+              setClientSecret(null)
+            }
+          } catch (e) {
+            setError('Something went wrong with Mercado Pago.')
+          }
+        }
+
+        makeMPPreference()
       }
-
-      makeIntent()
     }
-  }, [cart, user])
+  }, [cart, user, selectedPaymentMethod])
 
-  if (!user || !stripe) return null
+  const handlePaymentMethodChange = (method: PaymentMethod) => {
+    if (method !== selectedPaymentMethod) {
+      hasMadePaymentIntent.current = false
+      setSelectedPaymentMethod(method)
+      setClientSecret(null)
+      setMpPreference(null)
+      setError(null)
+    }
+  }
+
+  const handleMercadoPagoCheckout = async () => {
+    if (!mpPreference?.init_point) return
+
+    // Redirect to Mercado Pago checkout
+    window.location.href = mpPreference.init_point
+  }
+
+  if (!user) return null
 
   return (
     <Fragment>
@@ -136,18 +185,37 @@ export const CheckoutPage: React.FC<{
           </ul>
         </div>
       )}
-      {!clientSecret && !error && (
+
+      {/* Payment Method Selector */}
+      {!cartIsEmpty && (
+        <PaymentMethodSelector
+          selectedMethod={selectedPaymentMethod}
+          onSelectMethod={handlePaymentMethodChange}
+        />
+      )}
+
+      {/* Stripe Checkout */}
+      {!clientSecret && !mpPreference && !error && !cartIsEmpty && (
         <div className={classes.loading}>
           <LoadingShimmer number={2} />
         </div>
       )}
-      {!clientSecret && error && (
+
+      {!mpPreference && error && selectedPaymentMethod === 'stripe' && (
         <div className={classes.error}>
           <p>{`Error: ${error}`}</p>
           <Button label="Back to cart" href="/cart" appearance="secondary" />
         </div>
       )}
-      {clientSecret && (
+
+      {!mpPreference && error && selectedPaymentMethod === 'mercadopago' && (
+        <div className={classes.error}>
+          <p>{`Error: ${error}`}</p>
+          <Button label="Back to cart" href="/cart" appearance="secondary" />
+        </div>
+      )}
+
+      {clientSecret && selectedPaymentMethod === 'stripe' && stripe && (
         <Fragment>
           <h3 className={classes.payment}>Payment Details</h3>
           {error && <p>{`Error: ${error}`}</p>}
@@ -179,6 +247,24 @@ export const CheckoutPage: React.FC<{
             <CheckoutForm />
           </Elements>
         </Fragment>
+      )}
+
+      {/* Mercado Pago Checkout */}
+      {mpPreference && selectedPaymentMethod === 'mercadopago' && (
+        <div className={classes.mpCheckout}>
+          <h3 className={classes.payment}>Mercado Pago</h3>
+          <p className={classes.mpInstructions}>
+            Click the button below to proceed with your Mercado Pago payment.
+          </p>
+          <div className={classes.mpActions}>
+            <Button label="Back to cart" href="/cart" appearance="secondary" />
+            <Button
+              label="Pay with Mercado Pago"
+              onClick={handleMercadoPagoCheckout}
+              appearance="primary"
+            />
+          </div>
+        </div>
       )}
     </Fragment>
   )
